@@ -22,7 +22,6 @@ html, body {
     position: relative;
 }
 
-/* Шапка */
 #top-bar {
     padding: 8px 12px;
     background: #001133;
@@ -58,7 +57,19 @@ html, body {
     margin-top: 4px;
 }
 
-/* Боковое меню */
+#sandbox-indicator {
+    display: inline-block;
+    margin-top: 4px;
+    padding: 2px 10px;
+    background: #440066;
+    border: 1px solid #aa44ff;
+    border-radius: 4px;
+    color: #dd99ff;
+    font-size: 11px;
+    font-weight: bold;
+    letter-spacing: 1px;
+}
+
 #side-menu {
     position: absolute;
     top: 50px;
@@ -74,9 +85,7 @@ html, body {
     min-width: 180px;
 }
 
-#side-menu.hidden {
-    display: none;
-}
+#side-menu.hidden { display: none; }
 
 #side-menu button {
     padding: 10px;
@@ -94,7 +103,8 @@ html, body {
     border-color: #ff4444;
 }
 
-/* Игровая зона */
+#side-menu button.hidden { display: none; }
+
 #game-area {
     flex: 1;
     position: relative;
@@ -108,7 +118,6 @@ html, body {
     touch-action: manipulation;
 }
 
-/* Панель управления */
 #controls {
     padding: 8px 12px;
     background: rgba(0, 20, 40, 0.95);
@@ -215,9 +224,7 @@ html, body {
     color: #000;
 }
 
-.main-actions .primary {
-    background: #0077cc;
-}
+.main-actions .primary { background: #0077cc; }
 
 #pause-btn {
     background: #555500;
@@ -231,7 +238,34 @@ html, body {
     cursor: not-allowed;
 }
 
-/* Подсказка */
+.sandbox-row { margin-top: 8px; }
+
+.sandbox-row button {
+    flex: 1;
+    padding: 10px 4px;
+    font-size: 12px;
+    font-weight: bold;
+    text-transform: uppercase;
+    border-radius: 6px;
+    cursor: pointer;
+    border: 1px solid #aa44ff;
+    background: #440066;
+    color: #fff;
+    font-family: inherit;
+}
+
+.sandbox-row button:active {
+    background: #aa44ff;
+    color: #000;
+}
+
+.sandbox-row button:disabled {
+    background: #222;
+    border-color: #444;
+    color: #666;
+    cursor: not-allowed;
+}
+
 #hint-bar {
     text-align: center;
     font-size: 11px;
@@ -241,7 +275,6 @@ html, body {
     border-top: 1px solid #003366;
 }
 
-/* Телеметрия */
 #telemetry {
     display: flex;
     justify-content: space-around;
@@ -259,9 +292,7 @@ html, body {
     min-width: 80px;
 }
 
-#telemetry span {
-    color: #00ffff;
-}
+#telemetry span { color: #00ffff; }
 
 #selected-info {
     flex: 1 1 100%;
@@ -276,9 +307,7 @@ html, body {
     flex-wrap: wrap;
 }
 
-#selected-info.hidden {
-    display: none !important;
-}
+#selected-info.hidden { display: none !important; }
 
 .correct-btn {
     padding: 6px 12px;
@@ -294,10 +323,7 @@ html, body {
     white-space: nowrap;
 }
 
-.correct-btn:active {
-    background: #00ffff;
-    color: #000;
-}
+.correct-btn:active { background: #00ffff; color: #000; }
 
 .correct-btn:disabled {
     background: #222;
@@ -320,10 +346,7 @@ html, body {
     white-space: nowrap;
 }
 
-.evade-btn:active {
-    background: #ffaa00;
-    color: #000;
-}
+.evade-btn:active { background: #ffaa00; color: #000; }
 
 .evade-btn:disabled {
     background: #222;
@@ -332,11 +355,8 @@ html, body {
     cursor: not-allowed;
 }
 
-.hidden {
-    display: none !important;
-}
+.hidden { display: none !important; }
 
-/* Баннер событий */
 #event-banner {
     position: absolute;
     top: 10%;
@@ -360,7 +380,6 @@ html, body {
     to   { transform: translateX(-50%) scale(1.05); }
 }
 
-/* Панель достижений */
 #achievements-screen {
     position: absolute;
     top: 50%;
@@ -407,7 +426,6 @@ html, body {
     cursor: pointer;
 }
 
-/* Экран результата */
 #result-screen {
     position: absolute;
     top: 0; left: 0;
@@ -456,7 +474,6 @@ html, body {
     font-weight: bold;
 }
 
-/* Подсветка кнопок */
 @keyframes glow-btn {
     0% { box-shadow: 0 0 0 0 rgba(0, 255, 255, 0.7); }
     50% { box-shadow: 0 0 10px 5px rgba(0, 255, 255, 0.7); }
@@ -465,7 +482,6 @@ html, body {
 
 .glow { animation: glow-btn 1.5s infinite; }
 
-/* Адаптив для планшетов и десктопа */
 @media (min-width: 768px) {
     .sliders-grid { grid-template-columns: repeat(4, 1fr); }
     #controls { padding: 15px 20px; }
