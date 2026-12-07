@@ -21,10 +21,10 @@
         { id: 'dodger', name: 'Уклонист', desc: 'Пережить космический мусор' },
         { id: 'survivor', name: 'Живучий', desc: 'Пережить столкновение спутников' },
         { id: 'debris_hunter', name: 'Охотник за мусором', desc: 'Пережить осколочное облако' },
-        { id: 'evade_ace', name: 'Ас-уклонист', desc: 'Сделать 5 уклонений за миссию' }
+        { id: 'evade_ace', name: 'Ас-уклонист', desc: 'Сделать 5 уклонений за миссию' },
+        { id: 'edge_of_space', name: 'На грани космоса', desc: 'Поднять спутник выше 700 км и вернуть' }
     ];
 
-    // Характеристики спутников
     const SAT_TYPES = {
         standard: { name: 'Стандарт', fuel: 100, speed: 1.0 },
         fast:     { name: 'Быстрый',  fuel: 40,  speed: 1.4 },
@@ -79,9 +79,18 @@
     // ============================================================
     // МАНЁВР УКЛОНЕНИЯ
     // ============================================================
-    const EVADE_FUEL_COST = 15;         // топливо за манёвр
-    const EVADE_ANGLE_SHIFT = 0.35;     // сдвиг по углу (рад, ≈20°)
-    const EVADE_COOLDOWN = 2.5;         // перезарядка в секундах
+    const EVADE_FUEL_COST = 15;
+    const EVADE_ANGLE_SHIFT = 0.35;
+    const EVADE_COOLDOWN = 2.5;
+
+    // ============================================================
+    // ОГРАНИЧЕНИЯ ПО ВЫСОТЕ
+    // ============================================================
+    // Высота в км; радиус = earthRadius + altitude / 10.
+    const MIN_ALTITUDE_KM = 200;      // ниже — атмосфера, спутник сгорает
+    const MAX_ALTITUDE_KM = 800;      // выше — радиационный пояс
+    const ALTITUDE_WARNING_MARGIN = 30; // км — зона предупреждения
+    const RADIATION_FUEL_DRAIN = 5;   // единиц топлива в секунду выше 800 км
 
     // --- DOM ---
     const canvas = document.getElementById('canvas');
@@ -158,8 +167,10 @@
         correctionsMade: false,
         bestScore: 0,
         selectedSatType: 'standard',
-        evadeCount: 0,        // сколько уклонений сделано за миссию
-        evadeCooldowns: {}    // id спутника -> оставшееся время перезарядки
+        evadeCount: 0,
+        evadeCooldowns: {},
+        atmosphereBurns: 0,   // сколько спутников сгорело в атмосфере
+        radiationHits: 0      // сколько раз спутники попадали в радиационный пояс
     };
 
     // ============================================================
@@ -246,7 +257,7 @@
             return;
         }
         if (!game.running) {
-            hintBar.textContent = 'Настройте спутник и нажмите «Запуск».';
+            hintBar.textContent = 'Настройте спутник и нажмите «Запуск». Следите за высотой: 200–800 км.';
             startBtn.classList.add('glow');
             return;
         }
@@ -255,13 +266,19 @@
         if (game.selectedSatellite) {
             const sat = game.selectedSatellite;
             const cd = game.evadeCooldowns[sat.id] || 0;
-            if (cd > 0) {
+            const altKm = Math.round((sat.radius - game.earthRadius) * 10);
+
+            if (altKm < MIN_ALTITUDE_KM + ALTITUDE_WARNING_MARGIN) {
+                hintBar.textContent = '⚠ Спутник входит в атмосферу! Поднимите высоту или он сгорит.';
+            } else if (altKm > MAX_ALTITUDE_KM - ALTITUDE_WARNING_MARGIN) {
+                hintBar.textContent = '⚠ Радиационный пояс! Топливо утекает. Спустите спутник.';
+            } else if (cd > 0) {
                 hintBar.textContent = `Уклонение перезаряжается: ${cd.toFixed(1)} с. Коррекция — C.`;
             } else {
-                hintBar.textContent = 'Коррекция (C) — ускорить. Уклонение (V) — сдвинуться по орбите.';
+                hintBar.textContent = 'Коррекция (C) — ускорить. Уклонение (V) — сдвинуться. 200–800 км.';
             }
         } else {
-            hintBar.textContent = 'Тапните по спутнику на орбите. Мусор копится — уклоняйтесь!';
+            hintBar.textContent = 'Тапните по спутнику. Безопасная высота: 200–800 км.';
         }
     }
 
@@ -363,7 +380,8 @@
             typeName: typeParams.name,
             trail: [],
             hitFlash: 0,
-            evadeFlash: 0   // вспышка после уклонения
+            evadeFlash: 0,
+            wasHigh: false   // для достижения «На грани космоса»
         };
     }
 
@@ -429,7 +447,6 @@
         showBanner('💥 Облако распалось на осколки!');
     }
 
-    // Мусор живёт бесконечно — удаляется только при столкновении
     function updateDebris(dt) {
         for (let i = 0; i < game.debris.length; i++) {
             const d = game.debris[i];
@@ -459,6 +476,71 @@
     }
 
     // ============================================================
+    // ОГРАНИЧЕНИЯ ПО ВЫСОТЕ — ПРОВЕРКА
+    // ============================================================
+    function altitudeToRadius(altKm) {
+        return game.earthRadius + altKm / 10;
+    }
+
+    function radiusToAltitude(radius) {
+        return (radius - game.earthRadius) * 10;
+    }
+
+    function checkAltitudeLimits(dt) {
+        const minR = altitudeToRadius(MIN_ALTITUDE_KM);
+        const maxR = altitudeToRadius(MAX_ALTITUDE_KM);
+
+        for (let i = game.satellites.length - 1; i >= 0; i--) {
+            const sat = game.satellites[i];
+            const altKm = radiusToAltitude(sat.radius);
+
+            // --- Атмосфера: сгорание ---
+            if (sat.radius < minR - 0.5) {
+                // Спутник ушёл ниже критической отметки — сгорает
+                game.satellites.splice(i, 1);
+                if (game.selectedSatellite === sat) clearSelection();
+
+                game.atmosphereBurns++;
+                createExplosion(sat.angle, sat.radius, 1.5);
+                showBanner('🔥 Спутник сгорел в атмосфере!');
+                launchedValue.textContent = (game.satellites.length + game.collisions) + ' / ' + game.totalSatellites;
+                continue;
+            }
+
+            // --- Радиационный пояс: утечка топлива ---
+            if (sat.radius > maxR) {
+                if (sat.fuel > 0) {
+                    sat.fuel = Math.max(0, sat.fuel - RADIATION_FUEL_DRAIN * dt);
+                    if (!sat.radiationWarned) {
+                        sat.radiationWarned = true;
+                        game.radiationHits++;
+                        showBanner('☢ Радиация! Топливо утекает!');
+                    }
+                }
+                // Если топливо кончилось — уничтожаем
+                if (sat.fuel <= 0) {
+                    game.satellites.splice(i, 1);
+                    if (game.selectedSatellite === sat) clearSelection();
+                    createExplosion(sat.angle, sat.radius, 1.3);
+                    showBanner('☢ Спутник уничтожен радиацией!');
+                    launchedValue.textContent = (game.satellites.length + game.collisions) + ' / ' + game.totalSatellites;
+                    continue;
+                }
+            } else {
+                sat.radiationWarned = false;
+            }
+
+            // --- Достижение «На грани космоса» ---
+            if (sat.radius > altitudeToRadius(700) && !sat.wasHigh) {
+                sat.wasHigh = true;
+            } else if (sat.radius < altitudeToRadius(600) && sat.wasHigh) {
+                unlockAchievement('edge_of_space');
+                sat.wasHigh = false;
+            }
+        }
+    }
+
+    // ============================================================
     // ЛОГИКА
     // ============================================================
     function update(dt) {
@@ -470,14 +552,12 @@
             c.angle += c.speed * dt;
         }
 
-        // Тикаем перезарядку уклонений
         for (const id in game.evadeCooldowns) {
             if (game.evadeCooldowns[id] > 0) {
                 game.evadeCooldowns[id] = Math.max(0, game.evadeCooldowns[id] - dt);
             }
         }
 
-        // Запуск новых спутников
         if (game.satellites.length + game.collisions < game.totalSatellites &&
             game.time - game.lastLaunchTime >= game.launchInterval) {
             const newSat = createSatellite(game.satellites.length + game.collisions);
@@ -487,14 +567,12 @@
             if (game.satellites.length === 1) unlockAchievement('first_launch');
         }
 
-        // Появление мусора
         if (!game.debrisSpawned && Math.random() < DEBRIS_SPAWN_CHANCE) {
             spawnDebris();
         }
         updateDebris(dt);
         updateExplosions(dt);
 
-        // Движение спутников
         for (let i = 0; i < game.satellites.length; i++) {
             const sat = game.satellites[i];
             const speed = sat.baseSpeed * sat.speedMultiplier;
@@ -514,6 +592,7 @@
 
         checkCollisions();
         checkDebrisCollisions();
+        checkAltitudeLimits(dt);
         updateSelectedInfo();
         updateHint();
 
@@ -538,11 +617,16 @@
             clearSelection();
             return;
         }
-        const altitudeKm = Math.round((sat.radius - game.earthRadius) * 10);
+        const altitudeKm = Math.round(radiusToAltitude(sat.radius));
         const speedPercent = Math.round(sat.speedMultiplier * 100);
         const fuelPercent = Math.round((sat.fuel / sat.maxFuel) * 100);
+
+        let zoneTag = '';
+        if (altitudeKm < MIN_ALTITUDE_KM + ALTITUDE_WARNING_MARGIN) zoneTag = ' ⚠ АТМ';
+        else if (altitudeKm > MAX_ALTITUDE_KM - ALTITUDE_WARNING_MARGIN) zoneTag = ' ⚠ РАД';
+
         selectedValue.textContent =
-            `SAT-${sat.id} (${sat.typeName}) | Выс: ${altitudeKm}км | Скор: ${speedPercent}% | Топл: ${fuelPercent}%`;
+            `SAT-${sat.id} (${sat.typeName}) | Выс: ${altitudeKm}км${zoneTag} | Скор: ${speedPercent}% | Топл: ${fuelPercent}%`;
         selectedInfo.classList.remove('hidden');
 
         if (correctBtn) correctBtn.disabled = sat.fuel < DV_PER_CORRECTION;
@@ -708,29 +792,21 @@
             return;
         }
 
-        // Запоминаем старую позицию для эффекта «рывка»
         const oldAngle = sat.angle;
         const oldRadius = sat.radius;
 
-        // Тратим топливо и сдвигаемся по фазе орбиты
         sat.fuel -= EVADE_FUEL_COST;
         sat.spentDV += EVADE_FUEL_COST;
         game.totalDV += EVADE_FUEL_COST;
 
-        // Сдвиг по углу: вперёд по движению (положительный)
         sat.angle += EVADE_ANGLE_SHIFT;
         if (sat.angle > Math.PI * 2) sat.angle -= Math.PI * 2;
 
-        // Вспышка на спутнике
         sat.evadeFlash = 1.0;
-
-        // Маленький взрыв в старой точке — визуальный след рывка
         createExplosion(oldAngle, oldRadius, 0.4);
 
-        // Перезарядка
         game.evadeCooldowns[sat.id] = EVADE_COOLDOWN;
 
-        // Счётчик и достижение
         game.evadeCount++;
         if (game.evadeCount >= 5) unlockAchievement('evade_ace');
 
@@ -772,12 +848,33 @@
         ctx.shadowBlur = 0;
     }
 
+    function renderAltitudeZones(cx, cy) {
+        // Атмосфера (нижняя граница)
+        const minR = altitudeToRadius(MIN_ALTITUDE_KM);
+        ctx.beginPath();
+        ctx.setLineDash([4, 6]);
+        ctx.ellipse(cx, cy, minR, minR * PERSPECTIVE_TILT, 0, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(255, 80, 80, 0.35)';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Радиационный пояс (верхняя граница)
+        const maxR = altitudeToRadius(MAX_ALTITUDE_KM);
+        ctx.beginPath();
+        ctx.setLineDash([4, 6]);
+        ctx.ellipse(cx, cy, maxR, maxR * PERSPECTIVE_TILT, 0, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(255, 170, 0, 0.35)';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.setLineDash([]);
+    }
+
     function render() {
         const w = canvas.width, h = canvas.height;
         const cx = w / 2, cy = h / 2;
         ctx.clearRect(0, 0, w, h);
 
-        // Звёзды
         const tSec = performance.now() / 1000;
         for (let i = 0; i < game.stars.length; i++) {
             const st = game.stars[i];
@@ -850,6 +947,9 @@
         ctx.arc(cx, cy, game.earthRadius + 30, 0, Math.PI * 2);
         ctx.fillStyle = haloGrad;
         ctx.fill();
+
+        // --- ГРАНИЦЫ ВЫСОТ ---
+        renderAltitudeZones(cx, cy);
 
         // --- ОРБИТЫ ---
         if (game.running && game.satellites.length > 0) {
@@ -968,13 +1068,30 @@
             const sat = game.satellites[i];
             const x = cx + Math.cos(sat.angle) * sat.radius;
             const y = cy + Math.sin(sat.angle) * sat.radius * PERSPECTIVE_TILT;
+            const altKm = radiusToAltitude(sat.radius);
 
             let satColor = '#00ffff';
             if (sat.fuel / sat.maxFuel <= 0.2) satColor = '#ffaa00';
             if (sat.fuel <= 0) satColor = '#ff4444';
             if (sat === game.selectedSatellite) satColor = '#ffffff';
 
-            // Вспышка при столкновении
+            // Красное кольцо — опасно низко
+            if (altKm < MIN_ALTITUDE_KM + ALTITUDE_WARNING_MARGIN) {
+                ctx.beginPath();
+                ctx.arc(x, y, 14, 0, Math.PI * 2);
+                ctx.strokeStyle = 'rgba(255, 50, 50, 0.7)';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+            }
+            // Оранжевое кольцо — опасно высоко
+            else if (altKm > MAX_ALTITUDE_KM - ALTITUDE_WARNING_MARGIN) {
+                ctx.beginPath();
+                ctx.arc(x, y, 14, 0, Math.PI * 2);
+                ctx.strokeStyle = 'rgba(255, 170, 0, 0.7)';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+            }
+
             if (sat.hitFlash > 0) {
                 ctx.beginPath();
                 ctx.arc(x, y, 12 + sat.hitFlash * 8, 0, Math.PI * 2);
@@ -982,7 +1099,6 @@
                 ctx.fill();
             }
 
-            // Вспышка при уклонении (голубое кольцо)
             if (sat.evadeFlash > 0) {
                 ctx.beginPath();
                 ctx.arc(x, y, 10 + (1 - sat.evadeFlash) * 20, 0, Math.PI * 2);
@@ -1107,6 +1223,8 @@
             Время: ${game.time.toFixed(1)} с<br>
             Столкновений: ${game.collisions}<br>ΔV: ${game.totalDV}<br>
             Уклонений: ${game.evadeCount}<br>
+            Сгорело в атмосфере: ${game.atmosphereBurns}<br>
+            Попаданий в радиацию: ${game.radiationHits}<br>
             Бонус за высоты: ${altitudeBonus}<br>Бонус за экономию: ${fuelBonus}`;
 
         if (isNewRecord) resultHTML += '<br><div class="record-text">🏆 НОВЫЙ РЕКОРД!</div>';
@@ -1155,6 +1273,8 @@
         game.correctionsMade = false;
         game.evadeCount = 0;
         game.evadeCooldowns = {};
+        game.atmosphereBurns = 0;
+        game.radiationHits = 0;
 
         resultScreen.classList.add('hidden');
         collisionValue.textContent = '0';
@@ -1194,6 +1314,8 @@
         game.correctionsMade = false;
         game.evadeCount = 0;
         game.evadeCooldowns = {};
+        game.atmosphereBurns = 0;
+        game.radiationHits = 0;
 
         resultScreen.classList.add('hidden');
         timeValue.textContent = '0.0';
