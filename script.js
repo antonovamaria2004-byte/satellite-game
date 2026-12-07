@@ -5,11 +5,34 @@
     // КАМПАНИЯ
     // ============================================================
     const CAMPAIGN = [
-        { count: 2, interval: 5, altitude: 300, title: 'Запустить 2 спутника' },
-        { count: 3, interval: 4, altitude: 400, title: 'Запустить 3 спутника' },
-        { count: 4, interval: 3, altitude: 450, title: 'Запустить 4 спутника' },
-        { count: 5, interval: 2, altitude: 500, title: 'Запустить 5 спутников' },
-        { count: 6, interval: 2, altitude: 550, title: 'Запустить 6 спутников' }
+        {
+            type: 'launch',
+            count: 2, interval: 5, altitude: 300,
+            title: 'Запустить 2 спутника'
+        },
+        {
+            type: 'survive',
+            count: 2, interval: 4, altitude: 400,
+            duration: 20,
+            title: 'Продержаться 20 секунд без потерь'
+        },
+        {
+            type: 'hold',
+            count: 2, interval: 4, altitude: 450,
+            duration: 10, holdMin: 400, holdMax: 500,
+            title: 'Держать спутник на 400–500 км 10 с'
+        },
+        {
+            type: 'evade',
+            count: 3, interval: 3, altitude: 450,
+            evadeGoal: 3,
+            title: 'Сделать 3 уклонения'
+        },
+        {
+            type: 'clean',
+            count: 5, interval: 2, altitude: 500,
+            title: 'Запустить 5 спутников без столкновений'
+        }
     ];
 
     const ACHIEVEMENTS = [
@@ -22,7 +45,8 @@
         { id: 'survivor', name: 'Живучий', desc: 'Пережить столкновение спутников' },
         { id: 'debris_hunter', name: 'Охотник за мусором', desc: 'Пережить осколочное облако' },
         { id: 'evade_ace', name: 'Ас-уклонист', desc: 'Сделать 5 уклонений за миссию' },
-        { id: 'edge_of_space', name: 'На грани космоса', desc: 'Поднять спутник выше 700 км и вернуть' }
+        { id: 'edge_of_space', name: 'На грани космоса', desc: 'Поднять спутник выше 700 км и вернуть' },
+        { id: 'holder', name: 'Держу высоту', desc: 'Продержать спутник в диапазоне 10 секунд' }
     ];
 
     const SAT_TYPES = {
@@ -82,15 +106,12 @@
     const ALTITUDE_WARNING_MARGIN = 30;
     const RADIATION_FUEL_DRAIN = 5;
 
-    // ============================================================
-    // ЧАСТИЦЫ
-    // ============================================================
     const PARTICLE_COLORS = ['#ffaa00', '#ff6600', '#ffcc00', '#ff3300', '#ff8800'];
-    const PARTICLE_MIN_SPEED = 40;   // px/сек
+    const PARTICLE_MIN_SPEED = 40;
     const PARTICLE_MAX_SPEED = 120;
     const PARTICLE_LIFE_MIN = 0.5;
     const PARTICLE_LIFE_MAX = 1.1;
-    const PARTICLE_FRICTION = 0.94;  // множитель скорости за кадр (~60 fps)
+    const PARTICLE_FRICTION = 0.94;
 
     // --- DOM ---
     const canvas = document.getElementById('canvas');
@@ -180,7 +201,16 @@
         evadeCooldowns: {},
         atmosphereBurns: 0,
         radiationHits: 0,
-        sandbox: false
+        sandbox: false,
+        // --- Миссии ---
+        missionType: 'launch',
+        missionDuration: 0,     // для survive / hold
+        holdMin: 400,
+        holdMax: 500,
+        evadeGoal: 3,
+        holdTimer: 0,           // сколько секунд выполнено условие hold
+        survivedTime: 0,        // для survive
+        missionSucceeded: false // финальный флаг
     };
 
     // ============================================================
@@ -294,7 +324,7 @@
             return;
         }
         if (!game.running) {
-            hintBar.textContent = 'Настройте спутник и нажмите «Запуск». Следите за высотой: 200–800 км.';
+            hintBar.textContent = 'Настройте спутник и нажмите «Запуск». ' + missionGoalText();
             startBtn.classList.add('glow');
             return;
         }
@@ -312,11 +342,30 @@
             } else if (cd > 0) {
                 hintBar.textContent = `Уклонение перезаряжается: ${cd.toFixed(1)} с. Коррекция — C.`;
             } else {
-                hintBar.textContent = 'Коррекция (C) — ускорить. Уклонение (V) — сдвинуться. 200–800 км.';
+                hintBar.textContent = 'Коррекция (C) — ускорить. Уклонение (V) — сдвинуться. ' + missionGoalText();
             }
         } else {
-            hintBar.textContent = 'Тапните по спутнику. Безопасная высота: 200–800 км.';
+            hintBar.textContent = 'Тапните по спутнику. ' + missionGoalText();
         }
+    }
+
+    function missionGoalText() {
+        if (game.sandbox) return '';
+        const m = CAMPAIGN[game.currentLevel];
+        if (!m) return '';
+        switch (m.type) {
+            case 'launch':
+                return 'Цель: запустить ' + m.count + ' спутников.';
+            case 'survive':
+                return 'Цель: продержаться ' + m.duration + ' с без потерь.';
+            case 'hold':
+                return 'Цель: держать спутник на ' + m.holdMin + '–' + m.holdMax + ' км ' + m.duration + ' с.';
+            case 'evade':
+                return 'Цель: ' + m.evadeGoal + ' уклонения.';
+            case 'clean':
+                return 'Цель: ' + m.count + ' спутников без столкновений.';
+        }
+        return '';
     }
 
     // ============================================================
@@ -350,8 +399,17 @@
         game.totalSatellites = level.count;
         game.targetAltitude = level.altitude;
         game.launchInterval = level.interval;
+        game.missionType = level.type;
+        game.missionDuration = level.duration || 0;
+        game.holdMin = level.holdMin || 400;
+        game.holdMax = level.holdMax || 500;
+        game.evadeGoal = level.evadeGoal || 3;
+        game.holdTimer = 0;
+        game.survivedTime = 0;
+        game.missionSucceeded = false;
 
-        missionInfo.textContent = 'Миссия ' + (game.currentLevel + 1) + ' / ' + CAMPAIGN.length + ' — ' + level.title;
+        let prefix = 'Миссия ' + (game.currentLevel + 1) + ' / ' + CAMPAIGN.length + ' — ';
+        missionInfo.textContent = prefix + level.title;
         launchedValue.textContent = '0 / ' + level.count;
         updateHint();
     }
@@ -507,13 +565,11 @@
             size: s
         });
 
-        // Спавним частицы в точке взрыва
         const cx = canvas.width / 2;
         const cy = canvas.height / 2;
         const px = cx + Math.cos(angle) * radius;
         const py = cy + Math.sin(angle) * radius * PERSPECTIVE_TILT;
 
-        // Количество частиц зависит от размера взрыва
         const count = Math.round(10 + 14 * s);
         for (let i = 0; i < count; i++) {
             const dir = Math.random() * Math.PI * 2;
@@ -529,6 +585,9 @@
                 color: PARTICLE_COLORS[(Math.random() * PARTICLE_COLORS.length) | 0],
                 size: 1.5 + Math.random() * 2.5 * s
             });
+        }
+        if (game.particles.length > 200) {
+            game.particles.splice(0, game.particles.length - 200);
         }
     }
 
@@ -611,6 +670,72 @@
     }
 
     // ============================================================
+    // ПРОВЕРКА ЦЕЛИ МИССИИ
+    // ============================================================
+    function checkMissionGoal(dt) {
+        if (game.sandbox) return;
+        const level = CAMPAIGN[game.currentLevel];
+        if (!level) return;
+
+        switch (level.type) {
+            case 'survive':
+                // Считаем время, если не было потерь
+                if (game.collisions === 0) {
+                    game.survivedTime += dt;
+                }
+                if (game.survivedTime >= level.duration && game.collisions === 0) {
+                    game.missionSucceeded = true;
+                    finishGame();
+                } else if (game.collisions > 0) {
+                    // Потеря — миссия провалена
+                    game.missionSucceeded = false;
+                    finishGame();
+                }
+                break;
+
+            case 'hold':
+                // Проверяем, есть ли спутник в диапазоне holdMin..holdMax
+                let anyInRange = false;
+                for (const sat of game.satellites) {
+                    const alt = radiusToAltitude(sat.radius);
+                    if (alt >= level.holdMin && alt <= level.holdMax) {
+                        anyInRange = true;
+                        break;
+                    }
+                }
+                if (anyInRange && game.collisions === 0) {
+                    game.holdTimer += dt;
+                    if (game.holdTimer >= level.duration) {
+                        game.missionSucceeded = true;
+                        unlockAchievement('holder');
+                        finishGame();
+                    }
+                } else {
+                    // Сбрасываем таймер, если вышли из диапазона
+                    game.holdTimer = Math.max(0, game.holdTimer - dt * 2);
+                }
+                break;
+
+            case 'evade':
+                if (game.evadeCount >= level.evadeGoal) {
+                    game.missionSucceeded = true;
+                    finishGame();
+                }
+                break;
+
+            case 'launch':
+            case 'clean':
+                // Проверяем, все ли спутники выведены
+                const launchedTotal = game.satellites.length + game.collisions;
+                if (launchedTotal >= game.totalSatellites && game.time >= game.flightTimeLimit) {
+                    game.missionSucceeded = (game.satellites.length === game.totalSatellites && game.collisions === 0);
+                    finishGame();
+                }
+                break;
+        }
+    }
+
+    // ============================================================
     // ЛОГИКА
     // ============================================================
     function update(dt) {
@@ -666,18 +791,12 @@
         checkCollisions();
         checkDebrisCollisions();
         checkAltitudeLimits(dt);
+        checkMissionGoal(dt);
         updateSelectedInfo();
         updateHint();
 
         timeValue.textContent = game.time.toFixed(1);
         dvValue.textContent = game.totalDV;
-
-        if (!game.sandbox) {
-            const launchedTotal = game.satellites.length + game.collisions;
-            if (launchedTotal >= game.totalSatellites && game.time >= game.flightTimeLimit) {
-                finishGame();
-            }
-        }
     }
 
     function updateSelectedInfo() {
@@ -1122,7 +1241,6 @@
             }
         }
 
-        // Взрывы (кольца)
         for (const ex of game.explosions) {
             const progress = 1 - ex.life / ex.maxLife;
             const x = cx + Math.cos(ex.angle) * ex.radius;
@@ -1142,7 +1260,6 @@
             ctx.fill();
         }
 
-        // ЧАСТИЦЫ (поверх взрывов, но под спутниками)
         renderParticles();
 
         for (let i = 0; i < game.satellites.length; i++) {
@@ -1268,20 +1385,23 @@
 
     function finishGame() {
         if (game.sandbox) return;
+        if (game.finished) return;
         game.running = false;
         game.finished = true;
 
-        const success = game.collisions === 0 && game.satellites.length === game.totalSatellites;
+        const success = game.missionSucceeded;
         let altitudeBonus = 0;
         if (game.satellites.length === game.totalSatellites) {
             const altitudes = game.satellites.map(s => Math.round(s.radius));
             if (new Set(altitudes).size === game.totalSatellites) altitudeBonus = 50;
         }
         const fuelBonus = Math.max(0, 100 - game.totalDV);
-        const score = (game.satellites.length * 100) - (game.collisions * 200) + altitudeBonus + fuelBonus;
+        const score = success
+            ? (game.satellites.length * 100) - (game.collisions * 200) + altitudeBonus + fuelBonus
+            : 0;
         const isNewRecord = saveBestScore(score);
 
-        let message = success ? 'Миссия выполнена!' : (game.collisions > 0 ? 'Столкновения!' : 'Не все выведены.');
+        let message = success ? 'Миссия выполнена!' : 'Цель не достигнута.';
 
         if (success && game.collisions === 0) unlockAchievement('no_collisions');
         if (success && !game.correctionsMade) unlockAchievement('no_corrections');
@@ -1357,6 +1477,9 @@
         game.evadeCooldowns = {};
         game.atmosphereBurns = 0;
         game.radiationHits = 0;
+        game.holdTimer = 0;
+        game.survivedTime = 0;
+        game.missionSucceeded = false;
 
         resultScreen.classList.add('hidden');
         collisionValue.textContent = '0';
@@ -1399,6 +1522,9 @@
         game.evadeCooldowns = {};
         game.atmosphereBurns = 0;
         game.radiationHits = 0;
+        game.holdTimer = 0;
+        game.survivedTime = 0;
+        game.missionSucceeded = false;
 
         resultScreen.classList.add('hidden');
         timeValue.textContent = '0.0';
