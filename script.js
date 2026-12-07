@@ -82,6 +82,16 @@
     const ALTITUDE_WARNING_MARGIN = 30;
     const RADIATION_FUEL_DRAIN = 5;
 
+    // ============================================================
+    // ЧАСТИЦЫ
+    // ============================================================
+    const PARTICLE_COLORS = ['#ffaa00', '#ff6600', '#ffcc00', '#ff3300', '#ff8800'];
+    const PARTICLE_MIN_SPEED = 40;   // px/сек
+    const PARTICLE_MAX_SPEED = 120;
+    const PARTICLE_LIFE_MIN = 0.5;
+    const PARTICLE_LIFE_MAX = 1.1;
+    const PARTICLE_FRICTION = 0.94;  // множитель скорости за кадр (~60 fps)
+
     // --- DOM ---
     const canvas = document.getElementById('canvas');
     const ctx = canvas.getContext('2d');
@@ -158,6 +168,7 @@
         currentLevel: 0,
         debris: [],
         explosions: [],
+        particles: [],
         debrisSpawned: false,
         clusterSpawned: false,
         clusterSurvived: false,
@@ -484,22 +495,60 @@
     }
 
     // ============================================================
-    // ВЗРЫВЫ
+    // ВЗРЫВЫ И ЧАСТИЦЫ
     // ============================================================
     function createExplosion(angle, radius, size) {
+        const s = size || 1.0;
         game.explosions.push({
             angle: angle,
             radius: radius,
             life: 1.0,
             maxLife: 1.0,
-            size: size || 1.0
+            size: s
         });
+
+        // Спавним частицы в точке взрыва
+        const cx = canvas.width / 2;
+        const cy = canvas.height / 2;
+        const px = cx + Math.cos(angle) * radius;
+        const py = cy + Math.sin(angle) * radius * PERSPECTIVE_TILT;
+
+        // Количество частиц зависит от размера взрыва
+        const count = Math.round(10 + 14 * s);
+        for (let i = 0; i < count; i++) {
+            const dir = Math.random() * Math.PI * 2;
+            const spd = PARTICLE_MIN_SPEED + Math.random() * (PARTICLE_MAX_SPEED - PARTICLE_MIN_SPEED);
+            const life = PARTICLE_LIFE_MIN + Math.random() * (PARTICLE_LIFE_MAX - PARTICLE_LIFE_MIN);
+            game.particles.push({
+                x: px,
+                y: py,
+                vx: Math.cos(dir) * spd,
+                vy: Math.sin(dir) * spd,
+                life: life,
+                maxLife: life,
+                color: PARTICLE_COLORS[(Math.random() * PARTICLE_COLORS.length) | 0],
+                size: 1.5 + Math.random() * 2.5 * s
+            });
+        }
     }
 
     function updateExplosions(dt) {
         for (let i = game.explosions.length - 1; i >= 0; i--) {
             game.explosions[i].life -= dt;
             if (game.explosions[i].life <= 0) game.explosions.splice(i, 1);
+        }
+    }
+
+    function updateParticles(dt) {
+        const frictionPerFrame = Math.pow(PARTICLE_FRICTION, dt * 60);
+        for (let i = game.particles.length - 1; i >= 0; i--) {
+            const p = game.particles[i];
+            p.x += p.vx * dt;
+            p.y += p.vy * dt;
+            p.vx *= frictionPerFrame;
+            p.vy *= frictionPerFrame;
+            p.life -= dt;
+            if (p.life <= 0) game.particles.splice(i, 1);
         }
     }
 
@@ -595,6 +644,7 @@
         }
         updateDebris(dt);
         updateExplosions(dt);
+        updateParticles(dt);
 
         for (let i = 0; i < game.satellites.length; i++) {
             const sat = game.satellites[i];
@@ -890,6 +940,21 @@
         ctx.setLineDash([]);
     }
 
+    function renderParticles() {
+        for (const p of game.particles) {
+            const alpha = p.life / p.maxLife;
+            ctx.globalAlpha = alpha;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.size * (0.5 + 0.5 * alpha), 0, Math.PI * 2);
+            ctx.fillStyle = p.color;
+            ctx.shadowBlur = 8;
+            ctx.shadowColor = p.color;
+            ctx.fill();
+        }
+        ctx.globalAlpha = 1.0;
+        ctx.shadowBlur = 0;
+    }
+
     function render() {
         const w = canvas.width, h = canvas.height;
         const cx = w / 2, cy = h / 2;
@@ -1057,6 +1122,7 @@
             }
         }
 
+        // Взрывы (кольца)
         for (const ex of game.explosions) {
             const progress = 1 - ex.life / ex.maxLife;
             const x = cx + Math.cos(ex.angle) * ex.radius;
@@ -1075,6 +1141,9 @@
             ctx.fillStyle = `rgba(255, 80, 0, ${alpha * 0.7})`;
             ctx.fill();
         }
+
+        // ЧАСТИЦЫ (поверх взрывов, но под спутниками)
+        renderParticles();
 
         for (let i = 0; i < game.satellites.length; i++) {
             const sat = game.satellites[i];
@@ -1279,6 +1348,7 @@
         game.totalDV = 0;
         game.debris = [];
         game.explosions = [];
+        game.particles = [];
         game.debrisSpawned = false;
         game.clusterSpawned = false;
         game.clusterSurvived = false;
@@ -1320,6 +1390,7 @@
         game.totalDV = 0;
         game.debris = [];
         game.explosions = [];
+        game.particles = [];
         game.debrisSpawned = false;
         game.clusterSpawned = false;
         game.clusterSurvived = false;
@@ -1398,10 +1469,7 @@
 
     function addSandboxSatellite() {
         if (!game.sandbox) return;
-        if (!game.running) {
-            // Если игра не запущена, запускаем
-            startGame();
-        }
+        if (!game.running) startGame();
         const index = game.satellites.length;
         const sat = createSatellite(index);
         sat.id = index + 1;
