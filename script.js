@@ -20,7 +20,8 @@
         { id: 'campaign_done', name: 'Покоритель орбит', desc: 'Пройти всю кампанию' },
         { id: 'dodger', name: 'Уклонист', desc: 'Пережить космический мусор' },
         { id: 'survivor', name: 'Живучий', desc: 'Пережить столкновение спутников' },
-        { id: 'debris_hunter', name: 'Охотник за мусором', desc: 'Пережить осколочное облако' }
+        { id: 'debris_hunter', name: 'Охотник за мусором', desc: 'Пережить осколочное облако' },
+        { id: 'evade_ace', name: 'Ас-уклонист', desc: 'Сделать 5 уклонений за миссию' }
     ];
 
     // Характеристики спутников
@@ -33,8 +34,6 @@
     // ============================================================
     // ТИПЫ КОСМИЧЕСКОГО МУСОРА
     // ============================================================
-    // ВАЖНО: поле life убрано — мусор живёт бесконечно,
-    // пока не столкнётся со спутником.
     const DEBRIS_TYPES = {
         small: {
             name: 'Мелкий мусор',
@@ -77,6 +76,13 @@
     const SAT_COLLISION_FUEL_LOSS = 20;
     const SAT_COLLISION_SPEED_LOSS = 0.25;
 
+    // ============================================================
+    // МАНЁВР УКЛОНЕНИЯ
+    // ============================================================
+    const EVADE_FUEL_COST = 15;         // топливо за манёвр
+    const EVADE_ANGLE_SHIFT = 0.35;     // сдвиг по углу (рад, ≈20°)
+    const EVADE_COOLDOWN = 2.5;         // перезарядка в секундах
+
     // --- DOM ---
     const canvas = document.getElementById('canvas');
     const ctx = canvas.getContext('2d');
@@ -114,6 +120,7 @@
     const selectedInfo = document.getElementById('selected-info');
     const selectedValue = document.getElementById('selected-value');
     const correctBtn = document.getElementById('correct-btn');
+    const evadeBtn = document.getElementById('evade-btn');
     const resultScreen = document.getElementById('result-screen');
     const resultTitle = document.getElementById('result-title');
     const resultText = document.getElementById('result-text');
@@ -150,7 +157,9 @@
         unlockedAchievements: {},
         correctionsMade: false,
         bestScore: 0,
-        selectedSatType: 'standard'
+        selectedSatType: 'standard',
+        evadeCount: 0,        // сколько уклонений сделано за миссию
+        evadeCooldowns: {}    // id спутника -> оставшееся время перезарядки
     };
 
     // ============================================================
@@ -244,9 +253,15 @@
         startBtn.classList.remove('glow');
 
         if (game.selectedSatellite) {
-            hintBar.textContent = 'Нажмите «Коррекция» (или C), чтобы ускорить спутник. Мусор не исчезает — маневрируйте!';
+            const sat = game.selectedSatellite;
+            const cd = game.evadeCooldowns[sat.id] || 0;
+            if (cd > 0) {
+                hintBar.textContent = `Уклонение перезаряжается: ${cd.toFixed(1)} с. Коррекция — C.`;
+            } else {
+                hintBar.textContent = 'Коррекция (C) — ускорить. Уклонение (V) — сдвинуться по орбите.';
+            }
         } else {
-            hintBar.textContent = 'Тапните по спутнику на орбите. Мусор копится на орбите!';
+            hintBar.textContent = 'Тапните по спутнику на орбите. Мусор копится — уклоняйтесь!';
         }
     }
 
@@ -347,7 +362,8 @@
             spentDV: 0,
             typeName: typeParams.name,
             trail: [],
-            hitFlash: 0
+            hitFlash: 0,
+            evadeFlash: 0   // вспышка после уклонения
         };
     }
 
@@ -395,7 +411,6 @@
         }
     }
 
-    // Создаёт осколки в точке попадания осколочного мусора
     function spawnFragments(sourceDebris) {
         const t = DEBRIS_TYPES[sourceDebris.typeKey];
         const count = t.fragments;
@@ -414,7 +429,7 @@
         showBanner('💥 Облако распалось на осколки!');
     }
 
-    // Мусор больше НЕ удаляется по таймеру — он живёт, пока не столкнётся
+    // Мусор живёт бесконечно — удаляется только при столкновении
     function updateDebris(dt) {
         for (let i = 0; i < game.debris.length; i++) {
             const d = game.debris[i];
@@ -455,6 +470,13 @@
             c.angle += c.speed * dt;
         }
 
+        // Тикаем перезарядку уклонений
+        for (const id in game.evadeCooldowns) {
+            if (game.evadeCooldowns[id] > 0) {
+                game.evadeCooldowns[id] = Math.max(0, game.evadeCooldowns[id] - dt);
+            }
+        }
+
         // Запуск новых спутников
         if (game.satellites.length + game.collisions < game.totalSatellites &&
             game.time - game.lastLaunchTime >= game.launchInterval) {
@@ -478,11 +500,13 @@
             const speed = sat.baseSpeed * sat.speedMultiplier;
             sat.angle += speed * dt;
             if (sat.angle > Math.PI * 2) sat.angle -= Math.PI * 2;
+            if (sat.angle < 0) sat.angle += Math.PI * 2;
 
             const diff = sat.targetRadius - sat.radius;
             sat.radius += diff * 0.5 * dt;
 
             if (sat.hitFlash > 0) sat.hitFlash = Math.max(0, sat.hitFlash - dt * 2);
+            if (sat.evadeFlash > 0) sat.evadeFlash = Math.max(0, sat.evadeFlash - dt * 3);
 
             sat.trail.push({ angle: sat.angle, radius: sat.radius });
             if (sat.trail.length > 40) sat.trail.shift();
@@ -506,6 +530,7 @@
         if (!game.selectedSatellite) {
             selectedInfo.classList.add('hidden');
             if (correctBtn) correctBtn.disabled = true;
+            if (evadeBtn) evadeBtn.disabled = true;
             return;
         }
         const sat = game.selectedSatellite;
@@ -519,7 +544,22 @@
         selectedValue.textContent =
             `SAT-${sat.id} (${sat.typeName}) | Выс: ${altitudeKm}км | Скор: ${speedPercent}% | Топл: ${fuelPercent}%`;
         selectedInfo.classList.remove('hidden');
+
         if (correctBtn) correctBtn.disabled = sat.fuel < DV_PER_CORRECTION;
+
+        if (evadeBtn) {
+            const cd = game.evadeCooldowns[sat.id] || 0;
+            const hasFuel = sat.fuel >= EVADE_FUEL_COST;
+            const ready = cd <= 0 && hasFuel;
+            evadeBtn.disabled = !ready;
+            if (cd > 0) {
+                evadeBtn.textContent = 'Уклонение (' + cd.toFixed(1) + ' с)';
+            } else if (!hasFuel) {
+                evadeBtn.textContent = 'Уклонение (нет топлива)';
+            } else {
+                evadeBtn.textContent = 'Уклонение (V)';
+            }
+        }
     }
 
     // ============================================================
@@ -644,6 +684,60 @@
         } else {
             showBanner('💥 Спутник уничтожен мусором!');
         }
+    }
+
+    // ============================================================
+    // МАНЁВР УКЛОНЕНИЯ
+    // ============================================================
+    function evadeSelected() {
+        if (!game.running || game.finished || game.paused) return;
+        if (!game.selectedSatellite) {
+            showBanner('Сначала выберите спутник!');
+            return;
+        }
+        const sat = game.selectedSatellite;
+        if (game.satellites.indexOf(sat) === -1) return;
+
+        const cd = game.evadeCooldowns[sat.id] || 0;
+        if (cd > 0) {
+            showBanner('Уклонение перезаряжается: ' + cd.toFixed(1) + ' с');
+            return;
+        }
+        if (sat.fuel < EVADE_FUEL_COST) {
+            showBanner('Нет топлива для манёвра!');
+            return;
+        }
+
+        // Запоминаем старую позицию для эффекта «рывка»
+        const oldAngle = sat.angle;
+        const oldRadius = sat.radius;
+
+        // Тратим топливо и сдвигаемся по фазе орбиты
+        sat.fuel -= EVADE_FUEL_COST;
+        sat.spentDV += EVADE_FUEL_COST;
+        game.totalDV += EVADE_FUEL_COST;
+
+        // Сдвиг по углу: вперёд по движению (положительный)
+        sat.angle += EVADE_ANGLE_SHIFT;
+        if (sat.angle > Math.PI * 2) sat.angle -= Math.PI * 2;
+
+        // Вспышка на спутнике
+        sat.evadeFlash = 1.0;
+
+        // Маленький взрыв в старой точке — визуальный след рывка
+        createExplosion(oldAngle, oldRadius, 0.4);
+
+        // Перезарядка
+        game.evadeCooldowns[sat.id] = EVADE_COOLDOWN;
+
+        // Счётчик и достижение
+        game.evadeCount++;
+        if (game.evadeCount >= 5) unlockAchievement('evade_ace');
+
+        showBanner('🚀 Манёвр уклонения! −' + EVADE_FUEL_COST + ' топлива');
+
+        updateSelectedInfo();
+        updateHint();
     }
 
     // ============================================================
@@ -815,7 +909,7 @@
             }
         }
 
-        // --- МУСОР (разные типы, живёт бесконечно) ---
+        // --- МУСОР ---
         for (let i = 0; i < game.debris.length; i++) {
             const d = game.debris[i];
             const type = DEBRIS_TYPES[d.typeKey];
@@ -880,11 +974,21 @@
             if (sat.fuel <= 0) satColor = '#ff4444';
             if (sat === game.selectedSatellite) satColor = '#ffffff';
 
+            // Вспышка при столкновении
             if (sat.hitFlash > 0) {
                 ctx.beginPath();
                 ctx.arc(x, y, 12 + sat.hitFlash * 8, 0, Math.PI * 2);
                 ctx.fillStyle = `rgba(255, 100, 0, ${sat.hitFlash * 0.6})`;
                 ctx.fill();
+            }
+
+            // Вспышка при уклонении (голубое кольцо)
+            if (sat.evadeFlash > 0) {
+                ctx.beginPath();
+                ctx.arc(x, y, 10 + (1 - sat.evadeFlash) * 20, 0, Math.PI * 2);
+                ctx.strokeStyle = `rgba(0, 200, 255, ${sat.evadeFlash})`;
+                ctx.lineWidth = 2.5;
+                ctx.stroke();
             }
 
             ctx.beginPath();
@@ -947,6 +1051,7 @@
         game.selectedSatellite = null;
         selectedInfo.classList.add('hidden');
         if (correctBtn) correctBtn.disabled = true;
+        if (evadeBtn) evadeBtn.disabled = true;
     }
 
     // ============================================================
@@ -990,6 +1095,7 @@
         if (success && game.clusterSpawned && !game.clusterSurvived) {
             unlockAchievement('debris_hunter');
         }
+        if (game.evadeCount >= 5) unlockAchievement('evade_ace');
 
         const hasNext = game.currentLevel < CAMPAIGN.length - 1;
         if (success && !hasNext) unlockAchievement('campaign_done');
@@ -1000,6 +1106,7 @@
         let resultHTML = `${message}<br><br><strong>Балл:</strong> ${score}<br>
             Время: ${game.time.toFixed(1)} с<br>
             Столкновений: ${game.collisions}<br>ΔV: ${game.totalDV}<br>
+            Уклонений: ${game.evadeCount}<br>
             Бонус за высоты: ${altitudeBonus}<br>Бонус за экономию: ${fuelBonus}`;
 
         if (isNewRecord) resultHTML += '<br><div class="record-text">🏆 НОВЫЙ РЕКОРД!</div>';
@@ -1046,6 +1153,8 @@
         game.clusterSpawned = false;
         game.clusterSurvived = false;
         game.correctionsMade = false;
+        game.evadeCount = 0;
+        game.evadeCooldowns = {};
 
         resultScreen.classList.add('hidden');
         collisionValue.textContent = '0';
@@ -1083,6 +1192,8 @@
         game.clusterSpawned = false;
         game.clusterSurvived = false;
         game.correctionsMade = false;
+        game.evadeCount = 0;
+        game.evadeCooldowns = {};
 
         resultScreen.classList.add('hidden');
         timeValue.textContent = '0.0';
@@ -1142,6 +1253,7 @@
     startBtn.addEventListener('click', startGame);
     pauseBtn.addEventListener('click', togglePause);
     if (correctBtn) correctBtn.addEventListener('click', correctSelected);
+    if (evadeBtn) evadeBtn.addEventListener('click', evadeSelected);
 
     resetBtn.addEventListener('click', resetGame);
     resultResetBtn.addEventListener('click', resetGame);
@@ -1177,6 +1289,7 @@
         else if (e.key === ' ') { if (!game.running) startGame(); else togglePause(); e.preventDefault(); }
         else if (e.key === 'r' || e.key === 'R' || e.key === 'к' || e.key === 'К') { resetGame(); e.preventDefault(); }
         else if (e.key === 'c' || e.key === 'C' || e.key === 'с' || e.key === 'С') { correctSelected(); e.preventDefault(); }
+        else if (e.key === 'v' || e.key === 'V' || e.key === 'м' || e.key === 'М') { evadeSelected(); e.preventDefault(); }
     });
 
     // ============================================================
