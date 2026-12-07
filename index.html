@@ -14,10 +14,12 @@
                 <button id="menu-btn" class="icon-btn">☰</button>
             </div>
             <div id="mission-info">Миссия 1 / 5 — Запустить 2 спутника</div>
+            <div id="sandbox-indicator" class="hidden">🧪 ПЕСОЧНИЦА</div>
         </header>
 
-        <!-- Выезжающее меню -->
         <div id="side-menu" class="hidden">
+            <button id="sandbox-btn">🧪 Песочница</button>
+            <button id="campaign-btn" class="hidden">🎯 Кампания</button>
             <button id="achievements-btn">🏆 Достижения</button>
             <button id="reset-campaign-btn" class="danger">🔄 Сбросить кампанию</button>
             <button id="fullscreen-btn">⛶ На весь экран</button>
@@ -32,7 +34,6 @@
         </main>
 
         <section id="controls">
-            <!-- Выбор типа спутника -->
             <div class="sat-types-row">
                 <button class="sat-type active" data-type="standard">Стандарт</button>
                 <button class="sat-type" data-type="fast">Быстрый (мало топлива)</button>
@@ -44,17 +45,14 @@
                     <label for="altitude">Высота: <span id="altitude-value">400</span> км</label>
                     <input type="range" id="altitude" min="200" max="800" value="400" step="10">
                 </div>
-
                 <div class="control-group">
                     <label for="impulse">Импульс: <span id="impulse-value">50</span>%</label>
                     <input type="range" id="impulse" min="10" max="100" value="50" step="1">
                 </div>
-
                 <div class="control-group">
                     <label for="count">Кол-во: <span id="count-value">3</span></label>
                     <input type="range" id="count" min="1" max="8" value="3" step="1">
                 </div>
-
                 <div class="control-group">
                     <label for="interval">Интервал: <span id="interval-value">4</span> с</label>
                     <input type="range" id="interval" min="1" max="15" value="4" step="1">
@@ -65,6 +63,12 @@
                 <button id="start-btn" class="primary">ЗАПУСК</button>
                 <button id="pause-btn" disabled>ПАУЗА</button>
                 <button id="reset-btn">ЗАНОВО</button>
+            </div>
+
+            <div id="sandbox-controls" class="button-row sandbox-row hidden">
+                <button id="add-sat-btn">+ Спутник</button>
+                <button id="add-debris-btn">+ Мусор</button>
+                <button id="clear-debris-btn">Очистить мусор</button>
             </div>
         </section>
 
@@ -82,7 +86,6 @@
             </div>
         </section>
 
-        <!-- Панель достижений -->
         <div id="achievements-screen" class="hidden">
             <h2>Достижения</h2>
             <ul id="achievements-list"></ul>
@@ -92,7 +95,6 @@
             </div>
         </div>
 
-        <!-- Экран результата -->
         <div id="result-screen" class="hidden">
             <h2 id="result-title">Результат</h2>
             <p id="result-text"></p>
