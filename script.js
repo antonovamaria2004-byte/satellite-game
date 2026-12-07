@@ -33,24 +33,14 @@
     // ============================================================
     // ТИПЫ КОСМИЧЕСКОГО МУСОРА
     // ============================================================
-    // Каждый тип:
-    //   name      — отображаемое имя (для баннера)
-    //   radius    — орбитальный радиус (пиксели от центра Земли)
-    //   speed     — угловая скорость (рад/с)
-    //   hitRadius — радиус столкновения (пиксели на экране)
-    //   life      — сколько секунд живёт
-    //   color     — цвет отрисовки
-    //   glow      — цвет свечения
-    //   shape     — 'diamond' | 'square' | 'hex'
-    //   weight    — вероятность выбора при спавне
-    //   fragments — (для осколочного) сколько осколков создать при попадании
+    // ВАЖНО: поле life убрано — мусор живёт бесконечно,
+    // пока не столкнётся со спутником.
     const DEBRIS_TYPES = {
         small: {
             name: 'Мелкий мусор',
             radiusMin: 160, radiusMax: 260,
             speedMin: 0.7, speedMax: 1.3,
             hitRadius: 8,
-            life: 22,
             color: '#ff6666',
             glow: '#ff0000',
             shape: 'diamond',
@@ -62,7 +52,6 @@
             radiusMin: 140, radiusMax: 220,
             speedMin: 0.3, speedMax: 0.6,
             hitRadius: 18,
-            life: 30,
             color: '#ffaa00',
             glow: '#ff8800',
             shape: 'square',
@@ -74,7 +63,6 @@
             radiusMin: 170, radiusMax: 250,
             speedMin: 0.4, speedMax: 0.7,
             hitRadius: 14,
-            life: 28,
             color: '#ff44ff',
             glow: '#ff00ff',
             shape: 'hex',
@@ -157,7 +145,7 @@
         debris: [],
         explosions: [],
         debrisSpawned: false,
-        clusterSpawned: false,   // для достижения «Охотник за мусором»
+        clusterSpawned: false,
         clusterSurvived: false,
         unlockedAchievements: {},
         correctionsMade: false,
@@ -256,9 +244,9 @@
         startBtn.classList.remove('glow');
 
         if (game.selectedSatellite) {
-            hintBar.textContent = 'Нажмите «Коррекция» (или C), чтобы ускорить спутник. Следите за мусором!';
+            hintBar.textContent = 'Нажмите «Коррекция» (или C), чтобы ускорить спутник. Мусор не исчезает — маневрируйте!';
         } else {
-            hintBar.textContent = 'Тапните по спутнику на орбите. Остерегайтесь мусора!';
+            hintBar.textContent = 'Тапните по спутнику на орбите. Мусор копится на орбите!';
         }
     }
 
@@ -386,7 +374,6 @@
             angle: angle,
             radius: radius,
             speed: speed,
-            life: t.life,
             hitRadius: t.hitRadius,
             active: true,
             fragmentOf: null
@@ -420,7 +407,6 @@
                 angle: sourceDebris.angle + angleOffset,
                 radius: sourceDebris.radius + (Math.random() - 0.5) * 20,
                 speed: 0.6 + Math.random() * 0.6,
-                life: 14,
                 fragmentOf: sourceDebris.typeKey
             });
             game.debris.push(frag);
@@ -428,15 +414,12 @@
         showBanner('💥 Облако распалось на осколки!');
     }
 
+    // Мусор больше НЕ удаляется по таймеру — он живёт, пока не столкнётся
     function updateDebris(dt) {
-        for (let i = game.debris.length - 1; i >= 0; i--) {
+        for (let i = 0; i < game.debris.length; i++) {
             const d = game.debris[i];
-            d.life -= dt;
             d.angle += d.speed * dt;
             if (d.angle > Math.PI * 2) d.angle -= Math.PI * 2;
-            if (d.life <= 0) {
-                game.debris.splice(i, 1);
-            }
         }
     }
 
@@ -640,7 +623,6 @@
         const di = game.debris.indexOf(debrisObj);
         if (di !== -1) game.debris.splice(di, 1);
 
-        // Если это осколочное облако — порождаем осколки ДО учёта попадания
         const wasCluster = debrisObj.typeKey === 'cluster';
         if (wasCluster) {
             spawnFragments(debrisObj);
@@ -673,7 +655,6 @@
         ctx.shadowColor = glow;
         ctx.beginPath();
         if (shape === 'diamond') {
-            // ромб
             const s = size;
             ctx.moveTo(0, -s);
             ctx.lineTo(s, 0);
@@ -681,11 +662,9 @@
             ctx.lineTo(-s, 0);
             ctx.closePath();
         } else if (shape === 'square') {
-            // квадрат
             const s = size;
             ctx.rect(-s, -s, s * 2, s * 2);
         } else if (shape === 'hex') {
-            // шестиугольник
             for (let k = 0; k < 6; k++) {
                 const a = (Math.PI / 3) * k - Math.PI / 2;
                 const px = Math.cos(a) * size;
@@ -836,20 +815,18 @@
             }
         }
 
-        // --- МУСОР (разные типы) ---
+        // --- МУСОР (разные типы, живёт бесконечно) ---
         for (let i = 0; i < game.debris.length; i++) {
             const d = game.debris[i];
             const type = DEBRIS_TYPES[d.typeKey];
             const x = cx + Math.cos(d.angle) * d.radius;
             const y = cy + Math.sin(d.angle) * d.radius * PERSPECTIVE_TILT;
 
-            // Визуальный размер зависит от типа
             let visualSize = 5;
             if (d.typeKey === 'small') visualSize = 4;
             else if (d.typeKey === 'large') visualSize = 9;
             else if (d.typeKey === 'cluster') visualSize = 7;
 
-            // Осколки после распада — ещё меньше и с пульсацией
             if (d.fragmentOf) {
                 const pulse = 0.85 + 0.15 * Math.sin(tSec * 6 + i);
                 visualSize = 3 * pulse;
@@ -861,7 +838,6 @@
             drawDebrisShape(ctx, type.shape, type.color, type.glow, visualSize);
             ctx.restore();
 
-            // У крупного мусора — пунктирный круг опасности
             if (d.typeKey === 'large') {
                 ctx.beginPath();
                 ctx.arc(x, y, d.hitRadius, 0, Math.PI * 2);
@@ -1012,7 +988,6 @@
         if (game.satellites.length >= 5) unlockAchievement('many_satellites');
         if (success && game.debrisSpawned) unlockAchievement('dodger');
         if (success && game.clusterSpawned && !game.clusterSurvived) {
-            // успешно пережили миссию, в которой было облако, и ни разу не попали
             unlockAchievement('debris_hunter');
         }
 
