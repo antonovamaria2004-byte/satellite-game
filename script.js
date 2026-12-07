@@ -31,9 +31,6 @@
         heavy:    { name: 'Тяжёлый',  fuel: 180, speed: 0.7 }
     };
 
-    // ============================================================
-    // ТИПЫ КОСМИЧЕСКОГО МУСОРА
-    // ============================================================
     const DEBRIS_TYPES = {
         small: {
             name: 'Мелкий мусор',
@@ -76,21 +73,14 @@
     const SAT_COLLISION_FUEL_LOSS = 20;
     const SAT_COLLISION_SPEED_LOSS = 0.25;
 
-    // ============================================================
-    // МАНЁВР УКЛОНЕНИЯ
-    // ============================================================
     const EVADE_FUEL_COST = 15;
     const EVADE_ANGLE_SHIFT = 0.35;
     const EVADE_COOLDOWN = 2.5;
 
-    // ============================================================
-    // ОГРАНИЧЕНИЯ ПО ВЫСОТЕ
-    // ============================================================
-    // Высота в км; радиус = earthRadius + altitude / 10.
-    const MIN_ALTITUDE_KM = 200;      // ниже — атмосфера, спутник сгорает
-    const MAX_ALTITUDE_KM = 800;      // выше — радиационный пояс
-    const ALTITUDE_WARNING_MARGIN = 30; // км — зона предупреждения
-    const RADIATION_FUEL_DRAIN = 5;   // единиц топлива в секунду выше 800 км
+    const MIN_ALTITUDE_KM = 200;
+    const MAX_ALTITUDE_KM = 800;
+    const ALTITUDE_WARNING_MARGIN = 30;
+    const RADIATION_FUEL_DRAIN = 5;
 
     // --- DOM ---
     const canvas = document.getElementById('canvas');
@@ -115,6 +105,14 @@
     const closeAchievementsBtn = document.getElementById('close-achievements-btn');
     const resetCampaignBtn = document.getElementById('reset-campaign-btn');
     const resetAllBtn = document.getElementById('reset-all-btn');
+
+    const sandboxBtn = document.getElementById('sandbox-btn');
+    const campaignBtn = document.getElementById('campaign-btn');
+    const sandboxIndicator = document.getElementById('sandbox-indicator');
+    const sandboxControls = document.getElementById('sandbox-controls');
+    const addSatBtn = document.getElementById('add-sat-btn');
+    const addDebrisBtn = document.getElementById('add-debris-btn');
+    const clearDebrisBtn = document.getElementById('clear-debris-btn');
 
     const achievementsScreen = document.getElementById('achievements-screen');
     const achievementsList = document.getElementById('achievements-list');
@@ -169,8 +167,9 @@
         selectedSatType: 'standard',
         evadeCount: 0,
         evadeCooldowns: {},
-        atmosphereBurns: 0,   // сколько спутников сгорело в атмосфере
-        radiationHits: 0      // сколько раз спутники попадали в радиационный пояс
+        atmosphereBurns: 0,
+        radiationHits: 0,
+        sandbox: false
     };
 
     // ============================================================
@@ -213,6 +212,7 @@
     // ДОСТИЖЕНИЯ И МЕНЮ
     // ============================================================
     function unlockAchievement(id) {
+        if (game.sandbox) return;
         if (game.unlockedAchievements[id]) return;
         const ach = ACHIEVEMENTS.find(a => a.id === id);
         if (!ach) return;
@@ -248,6 +248,32 @@
     // UX ПОДСКАЗКИ
     // ============================================================
     function updateHint() {
+        if (game.sandbox) {
+            if (!game.running) {
+                hintBar.textContent = '🧪 Песочница. Нажмите «ЗАПУСК», добавляйте спутники и мусор.';
+                startBtn.classList.add('glow');
+                return;
+            }
+            startBtn.classList.remove('glow');
+            if (game.selectedSatellite) {
+                const sat = game.selectedSatellite;
+                const cd = game.evadeCooldowns[sat.id] || 0;
+                const altKm = Math.round(radiusToAltitude(sat.radius));
+                if (altKm < MIN_ALTITUDE_KM + ALTITUDE_WARNING_MARGIN) {
+                    hintBar.textContent = '⚠ Атмосфера! Поднимите спутник.';
+                } else if (altKm > MAX_ALTITUDE_KM - ALTITUDE_WARNING_MARGIN) {
+                    hintBar.textContent = '⚠ Радиация! Топливо утекает.';
+                } else if (cd > 0) {
+                    hintBar.textContent = `Уклонение: ${cd.toFixed(1)} с. Коррекция — C.`;
+                } else {
+                    hintBar.textContent = '🧪 Песочница. Коррекция (C), Уклонение (V).';
+                }
+            } else {
+                hintBar.textContent = '🧪 Песочница. Тапните по спутнику или добавьте новый.';
+            }
+            return;
+        }
+
         if (game.finished) {
             hintBar.textContent = 'Миссия завершена.';
             return;
@@ -266,7 +292,7 @@
         if (game.selectedSatellite) {
             const sat = game.selectedSatellite;
             const cd = game.evadeCooldowns[sat.id] || 0;
-            const altKm = Math.round((sat.radius - game.earthRadius) * 10);
+            const altKm = Math.round(radiusToAltitude(sat.radius));
 
             if (altKm < MIN_ALTITUDE_KM + ALTITUDE_WARNING_MARGIN) {
                 hintBar.textContent = '⚠ Спутник входит в атмосферу! Поднимите высоту или он сгорит.';
@@ -299,6 +325,7 @@
     // УРОВНИ
     // ============================================================
     function applyLevel() {
+        if (game.sandbox) return;
         const level = CAMPAIGN[game.currentLevel];
         if (!level) return;
 
@@ -360,7 +387,7 @@
     function createSatellite(index) {
         const impulseFactor = game.impulse / 100;
         const startRadius = 40 + impulseFactor * 60;
-        const startAngle = (Math.PI * 2 / game.totalSatellites) * index;
+        const startAngle = (Math.PI * 2 / Math.max(game.totalSatellites, 1)) * index;
         const heightStep = game.totalSatellites > 4 ? 20 : 30;
         const altitudeOffset = index * heightStep;
 
@@ -381,12 +408,13 @@
             trail: [],
             hitFlash: 0,
             evadeFlash: 0,
-            wasHigh: false   // для достижения «На грани космоса»
+            wasHigh: false,
+            radiationWarned: false
         };
     }
 
     // ============================================================
-    // МУСОР — СПАВН И ОБНОВЛЕНИЕ
+    // МУСОР
     // ============================================================
     function pickDebrisType() {
         const r = Math.random();
@@ -476,7 +504,7 @@
     }
 
     // ============================================================
-    // ОГРАНИЧЕНИЯ ПО ВЫСОТЕ — ПРОВЕРКА
+    // ВЫСОТА
     // ============================================================
     function altitudeToRadius(altKm) {
         return game.earthRadius + altKm / 10;
@@ -492,14 +520,10 @@
 
         for (let i = game.satellites.length - 1; i >= 0; i--) {
             const sat = game.satellites[i];
-            const altKm = radiusToAltitude(sat.radius);
 
-            // --- Атмосфера: сгорание ---
             if (sat.radius < minR - 0.5) {
-                // Спутник ушёл ниже критической отметки — сгорает
                 game.satellites.splice(i, 1);
                 if (game.selectedSatellite === sat) clearSelection();
-
                 game.atmosphereBurns++;
                 createExplosion(sat.angle, sat.radius, 1.5);
                 showBanner('🔥 Спутник сгорел в атмосфере!');
@@ -507,7 +531,6 @@
                 continue;
             }
 
-            // --- Радиационный пояс: утечка топлива ---
             if (sat.radius > maxR) {
                 if (sat.fuel > 0) {
                     sat.fuel = Math.max(0, sat.fuel - RADIATION_FUEL_DRAIN * dt);
@@ -517,7 +540,6 @@
                         showBanner('☢ Радиация! Топливо утекает!');
                     }
                 }
-                // Если топливо кончилось — уничтожаем
                 if (sat.fuel <= 0) {
                     game.satellites.splice(i, 1);
                     if (game.selectedSatellite === sat) clearSelection();
@@ -530,7 +552,6 @@
                 sat.radiationWarned = false;
             }
 
-            // --- Достижение «На грани космоса» ---
             if (sat.radius > altitudeToRadius(700) && !sat.wasHigh) {
                 sat.wasHigh = true;
             } else if (sat.radius < altitudeToRadius(600) && sat.wasHigh) {
@@ -558,16 +579,18 @@
             }
         }
 
-        if (game.satellites.length + game.collisions < game.totalSatellites &&
-            game.time - game.lastLaunchTime >= game.launchInterval) {
-            const newSat = createSatellite(game.satellites.length + game.collisions);
-            game.satellites.push(newSat);
-            game.lastLaunchTime = game.time;
-            launchedValue.textContent = (game.satellites.length + game.collisions) + ' / ' + game.totalSatellites;
-            if (game.satellites.length === 1) unlockAchievement('first_launch');
+        if (!game.sandbox) {
+            if (game.satellites.length + game.collisions < game.totalSatellites &&
+                game.time - game.lastLaunchTime >= game.launchInterval) {
+                const newSat = createSatellite(game.satellites.length + game.collisions);
+                game.satellites.push(newSat);
+                game.lastLaunchTime = game.time;
+                launchedValue.textContent = (game.satellites.length + game.collisions) + ' / ' + game.totalSatellites;
+                if (game.satellites.length === 1) unlockAchievement('first_launch');
+            }
         }
 
-        if (!game.debrisSpawned && Math.random() < DEBRIS_SPAWN_CHANCE) {
+        if (!game.sandbox && !game.debrisSpawned && Math.random() < DEBRIS_SPAWN_CHANCE) {
             spawnDebris();
         }
         updateDebris(dt);
@@ -599,9 +622,11 @@
         timeValue.textContent = game.time.toFixed(1);
         dvValue.textContent = game.totalDV;
 
-        const launchedTotal = game.satellites.length + game.collisions;
-        if (launchedTotal >= game.totalSatellites && game.time >= game.flightTimeLimit) {
-            finishGame();
+        if (!game.sandbox) {
+            const launchedTotal = game.satellites.length + game.collisions;
+            if (launchedTotal >= game.totalSatellites && game.time >= game.flightTimeLimit) {
+                finishGame();
+            }
         }
     }
 
@@ -647,7 +672,7 @@
     }
 
     // ============================================================
-    // СТОЛКНОВЕНИЯ СПУТНИК-СПУТНИК
+    // СТОЛКНОВЕНИЯ
     // ============================================================
     function checkCollisions() {
         for (let i = 0; i < game.satellites.length; i++) {
@@ -717,9 +742,6 @@
         }
     }
 
-    // ============================================================
-    // СТОЛКНОВЕНИЯ МУСОР-СПУТНИК
-    // ============================================================
     function checkDebrisCollisions() {
         for (let i = game.debris.length - 1; i >= 0; i--) {
             const d = game.debris[i];
@@ -849,7 +871,6 @@
     }
 
     function renderAltitudeZones(cx, cy) {
-        // Атмосфера (нижняя граница)
         const minR = altitudeToRadius(MIN_ALTITUDE_KM);
         ctx.beginPath();
         ctx.setLineDash([4, 6]);
@@ -859,7 +880,6 @@
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Радиационный пояс (верхняя граница)
         const maxR = altitudeToRadius(MAX_ALTITUDE_KM);
         ctx.beginPath();
         ctx.setLineDash([4, 6]);
@@ -887,7 +907,6 @@
         }
         ctx.globalAlpha = 1.0;
 
-        // --- ЗЕМЛЯ ---
         ctx.beginPath();
         ctx.arc(cx + 4, cy + 6, game.earthRadius, 0, Math.PI * 2);
         ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
@@ -948,10 +967,8 @@
         ctx.fillStyle = haloGrad;
         ctx.fill();
 
-        // --- ГРАНИЦЫ ВЫСОТ ---
         renderAltitudeZones(cx, cy);
 
-        // --- ОРБИТЫ ---
         if (game.running && game.satellites.length > 0) {
             for (let i = 0; i < game.satellites.length; i++) {
                 const targetR = game.satellites[i].targetRadius;
@@ -965,7 +982,6 @@
             }
         }
 
-        // Дуги между спутниками
         if (game.satellites.length >= 2) {
             for (let i = 0; i < game.satellites.length; i++) {
                 const s1 = game.satellites[i];
@@ -994,7 +1010,6 @@
             }
         }
 
-        // Следы спутников
         for (let i = 0; i < game.satellites.length; i++) {
             const sat = game.satellites[i];
             for (let t = 0; t < sat.trail.length; t++) {
@@ -1009,7 +1024,6 @@
             }
         }
 
-        // --- МУСОР ---
         for (let i = 0; i < game.debris.length; i++) {
             const d = game.debris[i];
             const type = DEBRIS_TYPES[d.typeKey];
@@ -1043,7 +1057,6 @@
             }
         }
 
-        // Взрывы
         for (const ex of game.explosions) {
             const progress = 1 - ex.life / ex.maxLife;
             const x = cx + Math.cos(ex.angle) * ex.radius;
@@ -1063,7 +1076,6 @@
             ctx.fill();
         }
 
-        // Спутники
         for (let i = 0; i < game.satellites.length; i++) {
             const sat = game.satellites[i];
             const x = cx + Math.cos(sat.angle) * sat.radius;
@@ -1075,16 +1087,13 @@
             if (sat.fuel <= 0) satColor = '#ff4444';
             if (sat === game.selectedSatellite) satColor = '#ffffff';
 
-            // Красное кольцо — опасно низко
             if (altKm < MIN_ALTITUDE_KM + ALTITUDE_WARNING_MARGIN) {
                 ctx.beginPath();
                 ctx.arc(x, y, 14, 0, Math.PI * 2);
                 ctx.strokeStyle = 'rgba(255, 50, 50, 0.7)';
                 ctx.lineWidth = 2;
                 ctx.stroke();
-            }
-            // Оранжевое кольцо — опасно высоко
-            else if (altKm > MAX_ALTITUDE_KM - ALTITUDE_WARNING_MARGIN) {
+            } else if (altKm > MAX_ALTITUDE_KM - ALTITUDE_WARNING_MARGIN) {
                 ctx.beginPath();
                 ctx.arc(x, y, 14, 0, Math.PI * 2);
                 ctx.strokeStyle = 'rgba(255, 170, 0, 0.7)';
@@ -1189,6 +1198,7 @@
     }
 
     function finishGame() {
+        if (game.sandbox) return;
         game.running = false;
         game.finished = true;
 
@@ -1259,9 +1269,11 @@
         game.lastLaunchTime = 0;
         game.targetAltitude = parseInt(altitudeSlider.value, 10);
         game.impulse = parseInt(impulseSlider.value, 10);
-        game.totalSatellites = parseInt(countSlider.value, 10);
+        game.totalSatellites = game.sandbox
+            ? Math.max(1, game.satellites.length)
+            : parseInt(countSlider.value, 10);
         game.launchInterval = parseInt(intervalSlider.value, 10);
-        game.satellites = [];
+        if (!game.sandbox) game.satellites = [];
         game.collisions = 0;
         game.satCollisions = 0;
         game.totalDV = 0;
@@ -1319,7 +1331,7 @@
 
         resultScreen.classList.add('hidden');
         timeValue.textContent = '0.0';
-        launchedValue.textContent = '0 / ' + parseInt(countSlider.value, 10);
+        launchedValue.textContent = '0 / ' + (game.sandbox ? 0 : parseInt(countSlider.value, 10));
         collisionValue.textContent = '0';
         collisionValue.style.color = '#00ffff';
         dvValue.textContent = '0';
@@ -1354,6 +1366,66 @@
     }
 
     // ============================================================
+    // РЕЖИМ ПЕСОЧНИЦЫ
+    // ============================================================
+    function enterSandbox() {
+        game.sandbox = true;
+        sideMenu.classList.add('hidden');
+        sandboxBtn.classList.add('hidden');
+        campaignBtn.classList.remove('hidden');
+        sandboxIndicator.classList.remove('hidden');
+        sandboxControls.classList.remove('hidden');
+        missionInfo.classList.add('hidden');
+        missionInfo.textContent = '🧪 Песочница — свободный режим';
+        resetGame();
+        showBanner('🧪 Режим песочницы');
+        updateHint();
+    }
+
+    function exitSandbox() {
+        game.sandbox = false;
+        sideMenu.classList.add('hidden');
+        sandboxBtn.classList.remove('hidden');
+        campaignBtn.classList.add('hidden');
+        sandboxIndicator.classList.add('hidden');
+        sandboxControls.classList.add('hidden');
+        missionInfo.classList.remove('hidden');
+        applyLevel();
+        resetGame();
+        showBanner('🎯 Режим кампании');
+        updateHint();
+    }
+
+    function addSandboxSatellite() {
+        if (!game.sandbox) return;
+        if (!game.running) {
+            // Если игра не запущена, запускаем
+            startGame();
+        }
+        const index = game.satellites.length;
+        const sat = createSatellite(index);
+        sat.id = index + 1;
+        game.satellites.push(sat);
+        game.totalSatellites = game.satellites.length;
+        launchedValue.textContent = game.satellites.length + ' / ' + game.totalSatellites;
+        showBanner('🛰 Добавлен спутник SAT-' + sat.id);
+    }
+
+    function addSandboxDebris() {
+        if (!game.sandbox) return;
+        if (!game.running) startGame();
+        spawnDebris();
+    }
+
+    function clearSandboxDebris() {
+        if (!game.sandbox) return;
+        game.debris = [];
+        game.debrisSpawned = false;
+        game.clusterSpawned = false;
+        showBanner('🧹 Мусор очищен');
+    }
+
+    // ============================================================
     // ОБРАБОТЧИКИ
     // ============================================================
     satTypeBtns.forEach(btn => {
@@ -1364,11 +1436,19 @@
         });
     });
 
-    altitudeSlider.addEventListener('input', function () { altitudeValue.textContent = this.value; });
-    impulseSlider.addEventListener('input', function () { impulseValue.textContent = this.value; });
+    altitudeSlider.addEventListener('input', function () {
+        altitudeValue.textContent = this.value;
+        game.targetAltitude = parseInt(this.value, 10);
+    });
+    impulseSlider.addEventListener('input', function () {
+        impulseValue.textContent = this.value;
+        game.impulse = parseInt(this.value, 10);
+    });
     countSlider.addEventListener('input', function () {
         countValue.textContent = this.value;
-        launchedValue.textContent = '0 / ' + this.value;
+        if (!game.sandbox) {
+            launchedValue.textContent = '0 / ' + this.value;
+        }
     });
     intervalSlider.addEventListener('input', function () { intervalValue.textContent = this.value; });
 
@@ -1384,6 +1464,13 @@
 
     menuBtn.addEventListener('click', () => sideMenu.classList.toggle('hidden'));
     closeMenuBtn.addEventListener('click', () => sideMenu.classList.add('hidden'));
+
+    sandboxBtn.addEventListener('click', enterSandbox);
+    campaignBtn.addEventListener('click', exitSandbox);
+
+    addSatBtn.addEventListener('click', addSandboxSatellite);
+    addDebrisBtn.addEventListener('click', addSandboxDebris);
+    clearDebrisBtn.addEventListener('click', clearSandboxDebris);
 
     achievementsBtn.addEventListener('click', function () {
         renderAchievements();
@@ -1404,10 +1491,10 @@
     }, { passive: true });
 
     document.addEventListener('keydown', function (e) {
-        if (e.key === 'ArrowUp') { altitudeSlider.value = Math.min(800, parseInt(altitudeSlider.value, 10) + 10); altitudeValue.textContent = altitudeSlider.value; e.preventDefault(); }
-        else if (e.key === 'ArrowDown') { altitudeSlider.value = Math.max(200, parseInt(altitudeSlider.value, 10) - 10); altitudeValue.textContent = altitudeSlider.value; e.preventDefault(); }
-        else if (e.key === 'ArrowRight') { impulseSlider.value = Math.min(100, parseInt(impulseSlider.value, 10) + 5); impulseValue.textContent = impulseSlider.value; e.preventDefault(); }
-        else if (e.key === 'ArrowLeft') { impulseSlider.value = Math.max(10, parseInt(impulseSlider.value, 10) - 5); impulseValue.textContent = impulseSlider.value; e.preventDefault(); }
+        if (e.key === 'ArrowUp') { altitudeSlider.value = Math.min(800, parseInt(altitudeSlider.value, 10) + 10); altitudeValue.textContent = altitudeSlider.value; game.targetAltitude = parseInt(altitudeSlider.value, 10); e.preventDefault(); }
+        else if (e.key === 'ArrowDown') { altitudeSlider.value = Math.max(200, parseInt(altitudeSlider.value, 10) - 10); altitudeValue.textContent = altitudeSlider.value; game.targetAltitude = parseInt(altitudeSlider.value, 10); e.preventDefault(); }
+        else if (e.key === 'ArrowRight') { impulseSlider.value = Math.min(100, parseInt(impulseSlider.value, 10) + 5); impulseValue.textContent = impulseSlider.value; game.impulse = parseInt(impulseSlider.value, 10); e.preventDefault(); }
+        else if (e.key === 'ArrowLeft') { impulseSlider.value = Math.max(10, parseInt(impulseSlider.value, 10) - 5); impulseValue.textContent = impulseSlider.value; game.impulse = parseInt(impulseSlider.value, 10); e.preventDefault(); }
         else if (e.key === ' ') { if (!game.running) startGame(); else togglePause(); e.preventDefault(); }
         else if (e.key === 'r' || e.key === 'R' || e.key === 'к' || e.key === 'К') { resetGame(); e.preventDefault(); }
         else if (e.key === 'c' || e.key === 'C' || e.key === 'с' || e.key === 'С') { correctSelected(); e.preventDefault(); }
