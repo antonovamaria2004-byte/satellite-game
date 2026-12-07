@@ -19,7 +19,8 @@
         { id: 'many_satellites', name: 'Плотная группировка', desc: 'Запустить 5+ спутников' },
         { id: 'campaign_done', name: 'Покоритель орбит', desc: 'Пройти всю кампанию' },
         { id: 'dodger', name: 'Уклонист', desc: 'Пережить космический мусор' },
-        { id: 'survivor', name: 'Живучий', desc: 'Пережить столкновение спутников' }
+        { id: 'survivor', name: 'Живучий', desc: 'Пережить столкновение спутников' },
+        { id: 'debris_hunter', name: 'Охотник за мусором', desc: 'Пережить осколочное облако' }
     ];
 
     // Характеристики спутников
@@ -29,12 +30,64 @@
         heavy:    { name: 'Тяжёлый',  fuel: 180, speed: 0.7 }
     };
 
+    // ============================================================
+    // ТИПЫ КОСМИЧЕСКОГО МУСОРА
+    // ============================================================
+    // Каждый тип:
+    //   name      — отображаемое имя (для баннера)
+    //   radius    — орбитальный радиус (пиксели от центра Земли)
+    //   speed     — угловая скорость (рад/с)
+    //   hitRadius — радиус столкновения (пиксели на экране)
+    //   life      — сколько секунд живёт
+    //   color     — цвет отрисовки
+    //   glow      — цвет свечения
+    //   shape     — 'diamond' | 'square' | 'hex'
+    //   weight    — вероятность выбора при спавне
+    //   fragments — (для осколочного) сколько осколков создать при попадании
+    const DEBRIS_TYPES = {
+        small: {
+            name: 'Мелкий мусор',
+            radiusMin: 160, radiusMax: 260,
+            speedMin: 0.7, speedMax: 1.3,
+            hitRadius: 8,
+            life: 22,
+            color: '#ff6666',
+            glow: '#ff0000',
+            shape: 'diamond',
+            weight: 0.5,
+            fragments: 0
+        },
+        large: {
+            name: 'Крупный мусор',
+            radiusMin: 140, radiusMax: 220,
+            speedMin: 0.3, speedMax: 0.6,
+            hitRadius: 18,
+            life: 30,
+            color: '#ffaa00',
+            glow: '#ff8800',
+            shape: 'square',
+            weight: 0.3,
+            fragments: 0
+        },
+        cluster: {
+            name: 'Осколочное облако',
+            radiusMin: 170, radiusMax: 250,
+            speedMin: 0.4, speedMax: 0.7,
+            hitRadius: 14,
+            life: 28,
+            color: '#ff44ff',
+            glow: '#ff00ff',
+            shape: 'hex',
+            weight: 0.2,
+            fragments: 3
+        }
+    };
+
     const PERSPECTIVE_TILT = 0.45;
     const DV_PER_CORRECTION = 10;
     const DEBRIS_SPAWN_CHANCE = 0.006;
-    const DEBRIS_HIT_RADIUS = 15;
-    const SAT_COLLISION_FUEL_LOSS = 20;   // топливо, теряемое при столкновении
-    const SAT_COLLISION_SPEED_LOSS = 0.25; // насколько падает speedMultiplier
+    const SAT_COLLISION_FUEL_LOSS = 20;
+    const SAT_COLLISION_SPEED_LOSS = 0.25;
 
     // --- DOM ---
     const canvas = document.getElementById('canvas');
@@ -94,7 +147,7 @@
         lastLaunchTime: 0,
         satellites: [],
         collisions: 0,
-        satCollisions: 0,     // отдельный счётчик столкновений спутник-спутник
+        satCollisions: 0,
         earthRadius: 70,
         selectedSatellite: null,
         stars: [],
@@ -104,6 +157,8 @@
         debris: [],
         explosions: [],
         debrisSpawned: false,
+        clusterSpawned: false,   // для достижения «Охотник за мусором»
+        clusterSurvived: false,
         unlockedAchievements: {},
         correctionsMade: false,
         bestScore: 0,
@@ -201,9 +256,9 @@
         startBtn.classList.remove('glow');
 
         if (game.selectedSatellite) {
-            hintBar.textContent = 'Нажмите «Коррекция» (или C), чтобы ускорить спутник. Остерегайтесь мусора и столкновений!';
+            hintBar.textContent = 'Нажмите «Коррекция» (или C), чтобы ускорить спутник. Следите за мусором!';
         } else {
-            hintBar.textContent = 'Тапните по спутнику на орбите. Следите за дистанцией между спутниками!';
+            hintBar.textContent = 'Тапните по спутнику на орбите. Остерегайтесь мусора!';
         }
     }
 
@@ -304,26 +359,73 @@
             spentDV: 0,
             typeName: typeParams.name,
             trail: [],
-            hitFlash: 0   // для визуальной вспышки при столкновении
+            hitFlash: 0
         };
     }
 
     // ============================================================
-    // МУСОР
+    // МУСОР — СПАВН И ОБНОВЛЕНИЕ
     // ============================================================
-    function spawnDebris() {
+    function pickDebrisType() {
+        const r = Math.random();
+        let acc = 0;
+        for (const key in DEBRIS_TYPES) {
+            acc += DEBRIS_TYPES[key].weight;
+            if (r <= acc) return key;
+        }
+        return 'small';
+    }
+
+    function createDebrisObject(typeKey, overrides) {
+        const t = DEBRIS_TYPES[typeKey];
         const angle = Math.random() * Math.PI * 2;
-        const radius = 150 + Math.random() * 200;
-        game.debris.push({
+        const radius = t.radiusMin + Math.random() * (t.radiusMax - t.radiusMin);
+        const speed = t.speedMin + Math.random() * (t.speedMax - t.speedMin);
+        return Object.assign({
+            typeKey: typeKey,
             angle: angle,
             radius: radius,
-            speed: 0.4 + Math.random() * 0.6,
-            life: 25,
-            hitRadius: 12,
-            active: true
-        });
+            speed: speed,
+            life: t.life,
+            hitRadius: t.hitRadius,
+            active: true,
+            fragmentOf: null
+        }, overrides || {});
+    }
+
+    function spawnDebris() {
+        const typeKey = pickDebrisType();
+        const d = createDebrisObject(typeKey);
+        game.debris.push(d);
         game.debrisSpawned = true;
-        showBanner('⚠ Внимание! Космический мусор!');
+
+        const t = DEBRIS_TYPES[typeKey];
+        if (typeKey === 'cluster') {
+            game.clusterSpawned = true;
+            showBanner('⚠ ' + t.name + '!');
+        } else {
+            showBanner('⚠ Внимание! ' + t.name + '!');
+        }
+    }
+
+    // Создаёт осколки в точке попадания осколочного мусора
+    function spawnFragments(sourceDebris) {
+        const t = DEBRIS_TYPES[sourceDebris.typeKey];
+        const count = t.fragments;
+        if (!count) return;
+
+        for (let i = 0; i < count; i++) {
+            const angleOffset = (Math.PI * 2 / count) * i + (Math.random() - 0.5) * 0.4;
+            const frag = createDebrisObject('small', {
+                angle: sourceDebris.angle + angleOffset,
+                radius: sourceDebris.radius + (Math.random() - 0.5) * 20,
+                speed: 0.6 + Math.random() * 0.6,
+                life: 14,
+                fragmentOf: sourceDebris.typeKey
+            });
+            game.debris.push(frag);
+        }
+        showBanner('💥 Облако распалось на осколки!');
     }
 
     function updateDebris(dt) {
@@ -446,14 +548,12 @@
                 const s1 = game.satellites[i];
                 const s2 = game.satellites[j];
 
-                // Сближение по высоте и по углу
                 const radiusClose = Math.abs(s1.radius - s2.radius) < 15;
                 if (!radiusClose) continue;
 
                 let angleDiff = Math.abs(s1.angle - s2.angle);
                 if (angleDiff > Math.PI) angleDiff = Math.PI * 2 - angleDiff;
 
-                // Если угол мал, а дистанция в экранных координатах мала — столкновение
                 const s1x = Math.cos(s1.angle) * s1.radius;
                 const s1y = Math.sin(s1.angle) * s1.radius * PERSPECTIVE_TILT;
                 const s2x = Math.cos(s2.angle) * s2.radius;
@@ -468,32 +568,26 @@
     }
 
     function handleSatelliteCollision(s1, s2) {
-        // Счётчики
         game.collisions++;
         game.satCollisions++;
         collisionValue.textContent = game.collisions;
         collisionValue.style.color = '#ff4444';
 
-        // Повреждения: теряем топливо и скорость
         s1.fuel = Math.max(0, s1.fuel - SAT_COLLISION_FUEL_LOSS);
         s2.fuel = Math.max(0, s2.fuel - SAT_COLLISION_FUEL_LOSS);
         s1.speedMultiplier = Math.max(0.3, s1.speedMultiplier - SAT_COLLISION_SPEED_LOSS);
         s2.speedMultiplier = Math.max(0.3, s2.speedMultiplier - SAT_COLLISION_SPEED_LOSS);
 
-        // Визуальные вспышки
         s1.hitFlash = 1.0;
         s2.hitFlash = 1.0;
 
-        // Взрыв в средней точке
         const midAngle = (s1.angle + s2.angle) / 2;
         const midRadius = (s1.radius + s2.radius) / 2;
         createExplosion(midAngle, midRadius, 0.7);
 
-        // Разводим спутники по углу, чтобы не «залипали»
         s1.angle -= 0.12;
         s2.angle += 0.12;
 
-        // Если у кого-то кончилось топливо — уничтожаем
         const destroyed = [];
         if (s1.fuel <= 0) destroyed.push(s1);
         if (s2.fuel <= 0) destroyed.push(s2);
@@ -512,10 +606,8 @@
             launchedValue.textContent = (game.satellites.length + game.collisions) + ' / ' + game.totalSatellites;
         } else {
             showBanner('💥 Столкновение спутников! Повреждения.');
+            unlockAchievement('survivor');
         }
-
-        // Достижение «Живучий» — пережить столкновение (спутники выжили)
-        if (destroyed.length === 0) unlockAchievement('survivor');
     }
 
     // ============================================================
@@ -535,7 +627,7 @@
                 const sy = Math.sin(sat.angle) * sat.radius * PERSPECTIVE_TILT;
 
                 const dist = Math.hypot(dx - sx, dy - sy);
-                if (dist < DEBRIS_HIT_RADIUS) {
+                if (dist < d.hitRadius) {
                     handleDebrisHit(d, sat, j);
                     break;
                 }
@@ -548,6 +640,12 @@
         const di = game.debris.indexOf(debrisObj);
         if (di !== -1) game.debris.splice(di, 1);
 
+        // Если это осколочное облако — порождаем осколки ДО учёта попадания
+        const wasCluster = debrisObj.typeKey === 'cluster';
+        if (wasCluster) {
+            spawnFragments(debrisObj);
+        }
+
         game.collisions++;
         collisionValue.textContent = game.collisions;
         collisionValue.style.color = '#ff4444';
@@ -557,13 +655,50 @@
 
         launchedValue.textContent = (game.satellites.length + game.collisions) + ' / ' + game.totalSatellites;
 
-        createExplosion(satellite.angle, satellite.radius, 1.0);
-        showBanner('💥 Спутник уничтожен мусором!');
+        createExplosion(satellite.angle, satellite.radius, wasCluster ? 1.3 : 1.0);
+
+        if (wasCluster) {
+            showBanner('💥 Спутник уничтожен осколочным облаком!');
+        } else {
+            showBanner('💥 Спутник уничтожен мусором!');
+        }
     }
 
     // ============================================================
     // ОТРИСОВКА
     // ============================================================
+    function drawDebrisShape(ctx, shape, color, glow, size) {
+        ctx.fillStyle = color;
+        ctx.shadowBlur = 6;
+        ctx.shadowColor = glow;
+        ctx.beginPath();
+        if (shape === 'diamond') {
+            // ромб
+            const s = size;
+            ctx.moveTo(0, -s);
+            ctx.lineTo(s, 0);
+            ctx.lineTo(0, s);
+            ctx.lineTo(-s, 0);
+            ctx.closePath();
+        } else if (shape === 'square') {
+            // квадрат
+            const s = size;
+            ctx.rect(-s, -s, s * 2, s * 2);
+        } else if (shape === 'hex') {
+            // шестиугольник
+            for (let k = 0; k < 6; k++) {
+                const a = (Math.PI / 3) * k - Math.PI / 2;
+                const px = Math.cos(a) * size;
+                const py = Math.sin(a) * size;
+                if (k === 0) ctx.moveTo(px, py);
+                else ctx.lineTo(px, py);
+            }
+            ctx.closePath();
+        }
+        ctx.fill();
+        ctx.shadowBlur = 0;
+    }
+
     function render() {
         const w = canvas.width, h = canvas.height;
         const cx = w / 2, cy = h / 2;
@@ -686,7 +821,7 @@
             }
         }
 
-        // Следы
+        // Следы спутников
         for (let i = 0; i < game.satellites.length; i++) {
             const sat = game.satellites[i];
             for (let t = 0; t < sat.trail.length; t++) {
@@ -701,20 +836,41 @@
             }
         }
 
-        // Мусор
+        // --- МУСОР (разные типы) ---
         for (let i = 0; i < game.debris.length; i++) {
             const d = game.debris[i];
+            const type = DEBRIS_TYPES[d.typeKey];
             const x = cx + Math.cos(d.angle) * d.radius;
             const y = cy + Math.sin(d.angle) * d.radius * PERSPECTIVE_TILT;
+
+            // Визуальный размер зависит от типа
+            let visualSize = 5;
+            if (d.typeKey === 'small') visualSize = 4;
+            else if (d.typeKey === 'large') visualSize = 9;
+            else if (d.typeKey === 'cluster') visualSize = 7;
+
+            // Осколки после распада — ещё меньше и с пульсацией
+            if (d.fragmentOf) {
+                const pulse = 0.85 + 0.15 * Math.sin(tSec * 6 + i);
+                visualSize = 3 * pulse;
+            }
+
             ctx.save();
             ctx.translate(x, y);
-            ctx.rotate(d.angle * 3);
-            ctx.fillStyle = '#ff4444';
-            ctx.shadowBlur = 6;
-            ctx.shadowColor = '#ff0000';
-            ctx.fillRect(-4, -1, 8, 2);
-            ctx.fillRect(-1, -4, 2, 8);
+            ctx.rotate(d.angle * 2 + i);
+            drawDebrisShape(ctx, type.shape, type.color, type.glow, visualSize);
             ctx.restore();
+
+            // У крупного мусора — пунктирный круг опасности
+            if (d.typeKey === 'large') {
+                ctx.beginPath();
+                ctx.arc(x, y, d.hitRadius, 0, Math.PI * 2);
+                ctx.setLineDash([3, 4]);
+                ctx.strokeStyle = 'rgba(255, 170, 0, 0.25)';
+                ctx.lineWidth = 1;
+                ctx.stroke();
+                ctx.setLineDash([]);
+            }
         }
 
         // Взрывы
@@ -748,7 +904,6 @@
             if (sat.fuel <= 0) satColor = '#ff4444';
             if (sat === game.selectedSatellite) satColor = '#ffffff';
 
-            // Вспышка при столкновении
             if (sat.hitFlash > 0) {
                 ctx.beginPath();
                 ctx.arc(x, y, 12 + sat.hitFlash * 8, 0, Math.PI * 2);
@@ -856,6 +1011,10 @@
         if (success && !game.correctionsMade) unlockAchievement('no_corrections');
         if (game.satellites.length >= 5) unlockAchievement('many_satellites');
         if (success && game.debrisSpawned) unlockAchievement('dodger');
+        if (success && game.clusterSpawned && !game.clusterSurvived) {
+            // успешно пережили миссию, в которой было облако, и ни разу не попали
+            unlockAchievement('debris_hunter');
+        }
 
         const hasNext = game.currentLevel < CAMPAIGN.length - 1;
         if (success && !hasNext) unlockAchievement('campaign_done');
@@ -909,6 +1068,8 @@
         game.debris = [];
         game.explosions = [];
         game.debrisSpawned = false;
+        game.clusterSpawned = false;
+        game.clusterSurvived = false;
         game.correctionsMade = false;
 
         resultScreen.classList.add('hidden');
@@ -944,6 +1105,8 @@
         game.debris = [];
         game.explosions = [];
         game.debrisSpawned = false;
+        game.clusterSpawned = false;
+        game.clusterSurvived = false;
         game.correctionsMade = false;
 
         resultScreen.classList.add('hidden');
