@@ -306,6 +306,32 @@ html, body {
     cursor: not-allowed;
 }
 
+.evade-btn {
+    padding: 6px 12px;
+    font-size: 11px;
+    font-weight: bold;
+    text-transform: uppercase;
+    background: #aa6600;
+    border: 1px solid #ffaa00;
+    color: #fff;
+    border-radius: 4px;
+    cursor: pointer;
+    font-family: inherit;
+    white-space: nowrap;
+}
+
+.evade-btn:active {
+    background: #ffaa00;
+    color: #000;
+}
+
+.evade-btn:disabled {
+    background: #222;
+    border-color: #444;
+    color: #666;
+    cursor: not-allowed;
+}
+
 .hidden {
     display: none !important;
 }
